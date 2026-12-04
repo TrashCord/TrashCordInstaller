@@ -215,12 +215,6 @@ func cleanupDesyncedPatchedInstall(dir string) (bool, error) {
 		return false, CheckIfErrIsCauseItsBusyRn(err)
 	}
 
-	if isSystemElectron {
-		if err = os.RemoveAll(_appAsar + ".unpacked"); err != nil {
-			return false, err
-		}
-	}
-
 	return true, nil
 }
 
