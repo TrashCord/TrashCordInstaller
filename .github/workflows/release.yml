@@ -349,4 +349,4 @@ jobs:
             --notes "This is release ${{ github.ref_name }} of TrashCordInstaller." \
             --generate-notes \
             $RELEASE_FLAG \
-            linux/* windows/*.exe macos/*.dmg macos/*Cli*
+            linux/* windows/*.exe macos/*.dmg
