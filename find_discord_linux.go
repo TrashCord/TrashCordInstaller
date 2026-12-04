@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/user"
 	path "path/filepath"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 
 var (
 	Home        string
+	ConfigHome  string
 	DiscordDirs []string
 )
 
@@ -39,7 +41,7 @@ func init() {
 		Log.Debug("TrashCordInstaller was run with root privileges, actual user is", sudoUser)
 		Log.Debug("Looking up HOME of", sudoUser)
 
-		u, err := user.Lookup(sudoUser)
+		u, err := lookupUser(sudoUser)
 		if err != nil {
 			Log.Warn("Failed to lookup HOME", err)
 		} else {
@@ -50,6 +52,10 @@ func init() {
 		panic("TrashCordInstaller was run as root but neither SUDO_USER nor DOAS_USER are set. Please rerun me as a normal user, with sudo/doas, or manually set SUDO_USER to your username")
 	}
 	Home = os.Getenv("HOME")
+	ConfigHome = os.Getenv("XDG_CONFIG_HOME")
+	if ConfigHome == "" {
+		ConfigHome = path.Join(Home, ".config")
+	}
 
 	DiscordDirs = []string{
 		"/usr/share",
@@ -80,11 +86,11 @@ func tryAppDir(p, appDirName string) (string, bool, []int, bool) {
 	if !ExistsFile(resources) {
 		return "", false, nil, false
 	}
-	dirIsPatched := ExistsFile(path.Join(resources, "_app.asar"))
-	if !dirIsPatched && !ExistsFile(path.Join(resources, "app.asar")) {
+	dirIsPatched := isResourcesFolderPatched(resources)
+	if !dirIsPatched && !isResourcesFolderValid(resources) {
 		return "", false, nil, false
 	}
-	return path.Join(resources, "app"), dirIsPatched, ver, true
+	return resources, dirIsPatched, ver, true
 }
 
 func ParseDiscordNew(p, branch string, isFlatpak bool) *DiscordInstall {
@@ -97,34 +103,37 @@ func ParseDiscordNew(p, branch string, isFlatpak bool) *DiscordInstall {
 	}
 
 	isPatched := false
-	appPath := ""
+	resourcesPath := ""
 
-	if target, err := os.Readlink(path.Join(p, "Discord")); err == nil {
-		if a, ip, _, ok := tryAppDir(p, path.Base(path.Dir(target))); ok {
-			appPath = a
-			isPatched = ip
+	for _, exe := range []string{"Discord", "DiscordPTB", "DiscordCanary"} {
+		if target, err := os.Readlink(path.Join(p, exe)); err == nil {
+			if r, ip, _, ok := tryAppDir(p, path.Base(path.Dir(target))); ok {
+				resourcesPath = r
+				isPatched = ip
+			}
+			break
 		}
 	}
 
-	if appPath == "" {
+	if resourcesPath == "" {
 		var latestVer []int
 		for _, dir := range entries {
 			if !dir.IsDir() {
 				continue
 			}
-			a, ip, ver, ok := tryAppDir(p, dir.Name())
+			r, ip, ver, ok := tryAppDir(p, dir.Name())
 			if !ok {
 				continue
 			}
-			if appPath == "" || CompareAppVersion(ver, latestVer) > 0 {
-				appPath = a
+			if resourcesPath == "" || CompareAppVersion(ver, latestVer) > 0 {
+				resourcesPath = r
 				isPatched = ip
 				latestVer = ver
 			}
 		}
 	}
 
-	if appPath == "" {
+	if resourcesPath == "" {
 		return nil
 	}
 
@@ -133,20 +142,19 @@ func ParseDiscordNew(p, branch string, isFlatpak bool) *DiscordInstall {
 	}
 
 	return &DiscordInstall{
-		path:             p,
-		branch:           branch,
-		appPath:          appPath,
-		isPatched:        isPatched,
-		isFlatpak:        isFlatpak,
-		isSystemElectron: false,
+		path:          p,
+		branch:        branch,
+		resourcesPath: resourcesPath,
+		isPatched:     isPatched,
+		isFlatpak:     isFlatpak,
 	}
 }
 
 func ParseDiscord(p, _ string) *DiscordInstall {
 	name := path.Base(p)
 
-	needsFlatpakResolve := strings.Contains(p, "/flatpak/") && !strings.Contains(p, "/current/active/files/")
-	if needsFlatpakResolve {
+	isFlatpak := strings.Contains(p, "/flatpak/")
+	if isFlatpak && strings.HasPrefix(name, "com.discordapp.") {
 		discordName := strings.ToLower(name[len("com.discordapp."):])
 		if discordName != "discord" { //
 			// DiscordCanary -> discord-canary
@@ -156,26 +164,21 @@ func ParseDiscord(p, _ string) *DiscordInstall {
 	}
 
 	resources := path.Join(p, "resources")
-	app := path.Join(resources, "app")
 
-	isPatched, isSystemElectron := false, false
+	isPatched := false
 
-	if ExistsFile(resources) { // normal install
-		isPatched = ExistsFile(path.Join(resources, "_app.asar"))
-	} else if ExistsFile(path.Join(p, "app.asar")) { // System electron doesn't have resources folder
-		isSystemElectron = true
-		isPatched = ExistsFile(path.Join(p, "_app.asar.unpacked"))
+	if isResourcesFolderValid(resources) {
+		isPatched = isResourcesFolderPatched(resources)
 	} else {
 		return nil
 	}
 
 	return &DiscordInstall{
-		path:             p,
-		branch:           GetBranch(name),
-		appPath:          app,
-		isPatched:        isPatched,
-		isFlatpak:        needsFlatpakResolve,
-		isSystemElectron: isSystemElectron,
+		path:          p,
+		branch:        GetBranch(name),
+		resourcesPath: resources,
+		isPatched:     isPatched,
+		isFlatpak:     isFlatpak,
 	}
 }
 
@@ -215,7 +218,7 @@ func FindDiscords() []any {
 	}
 
 	for _, name := range []string{"discord", "discordcanary", "discordptb"} {
-		discordDir := path.Join(Home, ".config", name)
+		discordDir := path.Join(ConfigHome, name)
 		if !ExistsFile(discordDir) {
 			continue
 		}
@@ -239,6 +242,23 @@ func FindDiscords() []any {
 	return discords
 }
 
+func lookupUser(name string) (*user.User, error) {
+	u, err := user.Lookup(name)
+	if err == nil {
+		return u, nil
+	}
+	out, gerr := exec.Command("getent", "passwd", name).Output()
+	if gerr != nil {
+		return nil, err
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	f := strings.Split(line, ":")
+	if len(f) < 7 {
+		return nil, err
+	}
+	return &user.User{Username: f[0], Uid: f[2], Gid: f[3], Name: f[4], HomeDir: f[5]}, nil
+}
+
 func PreparePatch(di *DiscordInstall) {}
 
 // FixOwnership fixes file ownership on Linux
@@ -255,7 +275,7 @@ func FixOwnership(p string) error {
 	}
 
 	Log.Debug("Looking up User", sudoUser)
-	u, err := user.Lookup(sudoUser)
+	u, err := lookupUser(sudoUser)
 	if err != nil {
 		Log.Error("Lookup failed:", err)
 		return err

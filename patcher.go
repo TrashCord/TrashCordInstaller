@@ -54,18 +54,18 @@ func init() {
 }
 
 type DiscordInstall struct {
-	path             string // the base path
-	branch           string // canary / stable / ...
-	appPath          string // List of app folder to patch
-	isPatched        bool
-	isFlatpak        bool
-	isSystemElectron bool // Needs special care https://aur.archlinux.org/packages/discord_arch_electron
-	isOpenAsar       *bool
+	path          string // the base path
+	branch        string // canary / stable / ...
+	resourcesPath string // app-{VERSION}/resources
+	isPatched     bool
+	isFlatpak     bool
+	isOpenAsar    *bool
+	relaunchInfo  *RunningDiscord
 }
 
 //region Patch
 
-func patchAppAsar(dir string, isSystemElectron bool) (err error) {
+func patchAppAsar(dir string) (err error) {
 	appAsar := path.Join(dir, "app.asar")
 	_appAsar := path.Join(dir, "_app.asar")
 
@@ -90,16 +90,6 @@ func patchAppAsar(dir string, isSystemElectron bool) (err error) {
 		return err
 	}
 	renamesDone = append(renamesDone, []string{appAsar, _appAsar})
-
-	if isSystemElectron {
-		from, to := appAsar+".unpacked", _appAsar+".unpacked"
-		Log.Debug("Renaming", from, "to", to)
-		err := os.Rename(from, to)
-		if err != nil {
-			return err
-		}
-		renamesDone = append(renamesDone, []string{from, to})
-	}
 
 	Log.Debug("Writing custom app.asar to", appAsar)
 	if err := WriteAppAsar(appAsar, EquicordDirectory); err != nil {
@@ -129,32 +119,19 @@ func (di *DiscordInstall) patch() error {
 		}
 	}
 
-	if di.isSystemElectron {
-		if err := patchAppAsar(di.path, true); err != nil {
-			return err
-		}
-	} else {
-		if err := patchAppAsar(path.Join(di.appPath, ".."), false); err != nil {
-			return err
-		}
+	if err := patchAppAsar(di.resourcesPath); err != nil {
+		return err
 	}
 
 	Log.Info("Successfully patched", di.path)
 	di.isPatched = true
 
 	if di.isFlatpak {
-		pathElements := strings.Split(di.path, "/")
-		var name string
-		for _, e := range pathElements {
-			if strings.HasPrefix(e, "com.discordapp") {
-				name = e
-				break
-			}
-		}
+		name := getFlatpakAppId(di.path)
 
 		Log.Debug("This is a flatpak. Trying to grant the Flatpak access to", EquicordDirectory+"...")
 
-		isSystemFlatpak := strings.HasPrefix(di.path, "/var")
+		isSystemFlatpak := !strings.Contains(di.path, "/.local/share/flatpak/")
 		var args []string
 		if !isSystemFlatpak {
 			args = append(args, "--user")
@@ -195,6 +172,16 @@ func isEquicordLoaderAppAsar(appAsar string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
+	if stat.IsDir() {
+		b, err := os.ReadFile(path.Join(appAsar, "index.js"))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, err
+		}
+		return bytes.Contains(b, []byte("require(")), nil
+	}
 	if stat.Size() > 128*1024 {
 		return false, nil
 	}
@@ -205,7 +192,7 @@ func isEquicordLoaderAppAsar(appAsar string) (bool, error) {
 	return bytes.Contains(b, []byte(PackageJson)) && bytes.Contains(b, []byte("require(")), nil
 }
 
-func cleanupDesyncedPatchedInstall(dir string, isSystemElectron bool) (bool, error) {
+func cleanupDesyncedPatchedInstall(dir string) (bool, error) {
 	appAsar := path.Join(dir, "app.asar")
 	_appAsar := path.Join(dir, "_app.asar")
 	appAsarBackup := path.Join(dir, "app.asar.backup")
@@ -223,7 +210,7 @@ func cleanupDesyncedPatchedInstall(dir string, isSystemElectron bool) (bool, err
 	if err = os.RemoveAll(_appAsar); err != nil {
 		return false, CheckIfErrIsCauseItsBusyRn(err)
 	}
-	
+
 	if err = os.RemoveAll(appAsarBackup); err != nil {
 		return false, CheckIfErrIsCauseItsBusyRn(err)
 	}
@@ -233,16 +220,18 @@ func cleanupDesyncedPatchedInstall(dir string, isSystemElectron bool) (bool, err
 			return false, err
 		}
 	}
+
 	return true, nil
 }
 
-func unpatchAppAsar(dir string, isSystemElectron bool) (errOut error) {
+func unpatchAppAsar(dir string) (errOut error) {
 	appAsar := path.Join(dir, "app.asar")
 	appAsarTmp := path.Join(dir, "app.asar.tmp")
 	_appAsar := path.Join(dir, "_app.asar")
 
-	cleanedUp, err := cleanupDesyncedPatchedInstall(dir, isSystemElectron)
+	cleanedUp, err := cleanupDesyncedPatchedInstall(dir)
 	if err != nil {
+		Log.Error(err.Error())
 		return err
 	}
 	if cleanedUp {
@@ -284,17 +273,6 @@ func unpatchAppAsar(dir string, isSystemElectron bool) (errOut error) {
 		return
 	}
 	renamesDone = append(renamesDone, []string{_appAsar, appAsar})
-
-	if isSystemElectron {
-		from, to := _appAsar+".unpacked", appAsar+".unpacked"
-		Log.Debug("Renaming", from, "to", to)
-		if err := os.Rename(from, to); err != nil {
-			Log.Error(err.Error())
-			errOut = err
-			return
-		}
-		renamesDone = append(renamesDone, []string{from, to})
-	}
 	return
 }
 
@@ -303,17 +281,11 @@ func (di *DiscordInstall) unpatch() error {
 
 	PreparePatch(di)
 
-	if di.isSystemElectron {
-		if err := unpatchAppAsar(di.path, true); err != nil {
-			return err
-		}
-	} else {
-		if err := unpatchAppAsar(path.Join(di.appPath, ".."), false); err != nil {
-			return err
-		}
+	if err := unpatchAppAsar(di.resourcesPath); err != nil {
+		return err
 	}
 
-	Log.Info("Successfully unpatched", di.path)
+	Log.Info("Successfully unpatch", di.path)
 	di.isPatched = false
 	return nil
 }

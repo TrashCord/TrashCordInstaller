@@ -62,6 +62,13 @@ func IsDirectory(path string) bool {
 	return s.IsDir()
 }
 
+func ShortHash(hash string) string {
+	if len(hash) > 9 {
+		return hash[:9]
+	}
+	return hash
+}
+
 func Ternary[T any](b bool, ifTrue, ifFalse T) T {
 	if b {
 		return ifTrue
@@ -111,6 +118,19 @@ func GetBranch(name string) string {
 		}
 	}
 	return "stable"
+}
+
+func branchDisplayName(branch string) string {
+	switch branch {
+	case "ptb":
+		return "Discord PTB"
+	case "canary":
+		return "Discord Canary"
+	case "dev", "development":
+		return "Discord Development"
+	default:
+		return "Discord"
+	}
 }
 
 func Ptr[T any](v T) *T {
