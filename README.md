@@ -43,7 +43,7 @@ You need to install the [Go programming language](https://go.dev/doc/install) an
 <details>
 <summary>Additionally, if you're using Linux, you have to install some additional dependencies:</summary>
 
-#### Base dependencies
+The Linux GUI uses the x86-64 GLFW and ImGui libraries bundled with cimgui-go.
 
 ```sh
 apt install -y pkg-config libsdl2-dev libglx-dev libgl1-mesa-dev

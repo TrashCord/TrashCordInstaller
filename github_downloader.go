@@ -7,16 +7,15 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	path "path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 )
 
 type GithubRelease struct {
@@ -39,15 +38,7 @@ var IsDevInstall bool
 func GetGithubRelease(url, fallbackUrl string) (*GithubRelease, error) {
 	Log.Debug("Fetching", url)
 
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		Log.Error("Failed to create Request", err)
-		return nil, err
-	}
-
-	req.Header.Set("User-Agent", UserAgent)
-
-	res, err := http.DefaultClient.Do(req)
+	res, err := httpGet(url)
 	if err != nil {
 		Log.Error("Failed to send Request", err)
 		return nil, err
@@ -79,15 +70,9 @@ func GetGithubRelease(url, fallbackUrl string) (*GithubRelease, error) {
 	return &data, nil
 }
 
-func InitGithubDownloader() {
+func FetchGithubRelease() {
 	GithubDoneChan = make(chan bool, 1)
-
-	IsDevInstall = os.Getenv("EQUICORD_DEV_INSTALL") == "1"
-	Log.Debug("Is Dev Install: ", IsDevInstall)
-	if IsDevInstall {
-		GithubDoneChan <- true
-		return
-	}
+	GithubError = nil
 
 	go func() {
 		// Make sure UI updates once the request either finished or failed
@@ -103,11 +88,38 @@ func InitGithubDownloader() {
 
 		ReleaseData = *data
 
-		i := strings.LastIndex(data.Name, " ") + 1
-		LatestHash = data.Name[i:]
+		for _, ass := range data.Assets {
+			if ass.Name != "preload.js" {
+				continue
+			}
+			res, err := httpGet(ass.DownloadURL)
+			if err != nil {
+				Log.Warn("Failed to fetch latest TrashCord hash:", err)
+				break
+			}
+			line, _ := bufio.NewReader(res.Body).ReadString('\n')
+			res.Body.Close()
+			
+			if match := regexp.MustCompile(`// (?:Equicord|TrashCord) (\w+)`).FindStringSubmatch(line); match != nil {
+				LatestHash = match[1]
+			}
+			break
+		}
 		Log.Debug("Finished fetching GitHub Data")
 		Log.Debug("Latest hash is", LatestHash, "Local Install is", Ternary(LatestHash == InstalledHash, "up to date!", "outdated!"))
 	}()
+}
+
+func InitGithubDownloader() {
+	IsDevInstall = os.Getenv("EQUICORD_DEV_INSTALL") == "1"
+	Log.Debug("Is Dev Install: ", IsDevInstall)
+	if IsDevInstall {
+		GithubDoneChan = make(chan bool, 1)
+		GithubDoneChan <- true
+		return
+	}
+
+	FetchGithubRelease()
 
 	// either .asar file or directory with main.js file (in DEV)
 	EquicordFile := EquicordDirectory
@@ -166,13 +178,16 @@ func installLatestBuilds() (retErr error) {
 
 	Log.Debug("Downloading desktop.asar")
 
-	res, err := http.Get(downloadUrl)
-	if err == nil && res.StatusCode >= 300 {
-		err = errors.New(res.Status)
-	}
+	res, err := httpGet(downloadUrl)
 	if err != nil {
 		Log.Error("Failed to download desktop.asar:", err)
 		retErr = err
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		retErr = errors.New(res.Status)
+		Log.Error("Failed to download desktop.asar:", retErr)
 		return
 	}
 	out, err := os.OpenFile(EquicordDirectory, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
@@ -181,6 +196,7 @@ func installLatestBuilds() (retErr error) {
 		retErr = err
 		return
 	}
+	defer out.Close()
 	read, err := io.Copy(out, res.Body)
 	if err != nil {
 		Log.Error("Failed to download to", EquicordDirectory+":", err)

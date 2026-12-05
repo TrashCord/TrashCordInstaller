@@ -12,9 +12,6 @@ import (
 	path "path/filepath"
 	"strings"
 	"sync"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 var windowsNames = map[string]string{
@@ -40,7 +37,7 @@ func ParseDiscord(p, branch string) *DiscordInstall {
 	}
 
 	isPatched := false
-	appPath := ""
+	resourcesPath := ""
 	var latestVer []int
 	for _, dir := range entries {
 		if !dir.IsDir() || !strings.HasPrefix(dir.Name(), "app-") {
@@ -50,22 +47,22 @@ func ParseDiscord(p, branch string) *DiscordInstall {
 		if !ExistsFile(resources) {
 			continue
 		}
-		dirIsPatched := ExistsFile(path.Join(resources, "_app.asar"))
-		if !dirIsPatched && !ExistsFile(path.Join(resources, "app.asar")) {
+		dirIsPatched := isResourcesFolderPatched(resources)
+		if !dirIsPatched && !isResourcesFolderValid(resources) {
 			continue
 		}
 		ver := ParseAppVersion(dir.Name())
 		if ver == nil {
 			continue
 		}
-		if appPath == "" || CompareAppVersion(ver, latestVer) > 0 {
-			appPath = path.Join(resources, "app")
+		if resourcesPath == "" || CompareAppVersion(ver, latestVer) > 0 {
+			resourcesPath = resources
 			isPatched = dirIsPatched
 			latestVer = ver
 		}
 	}
 
-	if appPath == "" {
+	if resourcesPath == "" {
 		return nil
 	}
 
@@ -74,12 +71,11 @@ func ParseDiscord(p, branch string) *DiscordInstall {
 	}
 
 	return &DiscordInstall{
-		path:             p,
-		branch:           branch,
-		appPath:          appPath,
-		isPatched:        isPatched,
-		isFlatpak:        false,
-		isSystemElectron: false,
+		path:          p,
+		branch:        branch,
+		resourcesPath: resourcesPath,
+		isPatched:     isPatched,
+		isFlatpak:     false,
 	}
 }
 
@@ -92,8 +88,8 @@ func FindDiscords() []any {
 		return discords
 	}
 
-	for branch, dirname := range windowsNames {
-		p := path.Join(appData, dirname)
+	for _, branch := range []string{"stable", "ptb", "canary", "dev"} {
+		p := path.Join(appData, windowsNames[branch])
 		if discord := ParseDiscord(p, branch); discord != nil {
 			Log.Debug("Found Discord install at ", p)
 			discords = append(discords, discord)
@@ -106,26 +102,19 @@ func PreparePatch(di *DiscordInstall) {
 	killLock.Lock()
 	defer killLock.Unlock()
 
-	name := windowsNames[di.branch]
-	Log.Debug("Trying to kill", name)
-	pid := findProcessIdByName(name + ".exe")
-	if pid == 0 {
-		Log.Debug("Didn't find process matching name")
+	info := di.findRunningInstance()
+	if info == nil {
+		Log.Debug("No running Discord process found for", di.path)
 		return
 	}
 
-	proc, err := os.FindProcess(int(pid))
-	if err != nil {
-		Log.Warn("Failed to find process with pid", pid)
-		return
+	if di.relaunchInfo == nil {
+		di.relaunchInfo = info
 	}
 
-	err = proc.Kill()
-	if err != nil {
-		Log.Warn("Failed to kill", name+":", err)
-	} else {
-		Log.Debug("Waiting for", name, "to exit")
-		_, _ = proc.Wait()
+	Log.Debug("Stopping running Discord instance at", di.path, "pids:", info.pids)
+	if err := killRunningInstance(di, info); err != nil {
+		Log.Warn("Failed to stop Discord:", err)
 	}
 }
 
@@ -145,22 +134,4 @@ func CheckScuffedInstall() bool {
 		}
 	}
 	return false
-}
-
-func findProcessIdByName(name string) uint32 {
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return 0
-	}
-
-	procEntry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
-	for {
-		err = windows.Process32Next(snapshot, &procEntry)
-		if err != nil {
-			return 0
-		}
-		if windows.UTF16ToString(procEntry.ExeFile[:]) == name {
-			return procEntry.ProcessID
-		}
-	}
 }

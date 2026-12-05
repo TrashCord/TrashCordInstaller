@@ -15,6 +15,9 @@ permissions:
 jobs:
   build-linux:
     runs-on: ubuntu-latest
+    env:
+      CGO_CFLAGS: -O2 -g -march=x86-64 -mtune=generic
+      CGO_CXXFLAGS: -O2 -g -march=x86-64 -mtune=generic
 
     steps:
       - name: Checkout code
@@ -23,14 +26,14 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26"
+          go-version: "1.26.2"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-go-v3-${{ hashFiles('**/go.sum') }}
+          key: ${{ runner.os }}-go-v4-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go-
 
@@ -42,34 +45,32 @@ jobs:
       - name: Install Go dependencies
         run: go get -v
 
-      - name: Recreate vendor and apply Wayland patches
-        run: |
-          go mod vendor
-          git apply patches/wayland.patch
+      - name: Recreate vendor
+        run: go mod vendor
 
       - name: Build GUI (X11)
-        run:
+        run: >
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -v -tags static -ldflags "-s
           -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git rev-parse --short
           HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{ github.ref_name }}'" -o
           TrashCordInstaller-x11
 
       - name: Build GUI (Wayland)
-        run:
+        run: >
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -v -tags "static wayland"
           -ldflags "-s -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git
           rev-parse --short HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{
           github.ref_name }}'" -o TrashCordInstaller-wayland
 
       - name: Build GUI (Combined)
-        run:
+        run: >
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -v -tags "static combined"
           -ldflags "-s -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git
           rev-parse --short HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{
           github.ref_name }}'" -o TrashCordInstaller
 
       - name: Build CLI
-        run:
+        run: >
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -v -tags "cli" -ldflags "-s
           -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git rev-parse --short
           HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{ github.ref_name }}'" -o
@@ -99,29 +100,33 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26"
+          go-version: "1.26.2"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-arm64-go-v3-${{ hashFiles('**/go.sum') }}
+          key: ${{ runner.os }}-arm64-go-v4-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-arm64-go-
 
-      - name: Install Linux dependencies
+      - name: Install Linux GUI dependencies
         run: |
           sudo apt update
-          sudo apt install -y pkg-config libsdl2-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libglx-dev libgl1-mesa-dev libxxf86vm-dev libglfw3-dev libwayland-dev libwayland-egl1 libegl-dev libxkbcommon-dev wayland-protocols extra-cmake-modules
+          sudo apt install -y build-essential cmake pkg-config libsdl2-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libglx-dev libgl1-mesa-dev libxxf86vm-dev libwayland-dev libwayland-egl1 libegl-dev libxkbcommon-dev wayland-protocols extra-cmake-modules ninja-build
 
       - name: Install Go dependencies
         run: go get -v
 
-      - name: Recreate vendor and apply Wayland patches
+      - name: Recreate vendor and apply ARM64 patch
         run: |
           go mod vendor
-          git apply patches/wayland.patch
+          git apply --ignore-whitespace patches/linux-arm64.patch
+          python .github/scripts/patch-cimgui-char-type.py
+
+      - name: Build ARM64 GUI libraries
+        run: bash .github/scripts/build-linux-arm64-gui.sh
 
       - name: Build GUI (X11)
         run: CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -v -tags static -ldflags "-s -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git rev-parse --short HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{ github.ref_name }}'" -o TrashCordInstaller-x11-arm64
@@ -151,7 +156,6 @@ jobs:
 
   build-mac:
     runs-on: ${{ matrix.runner }}
-
     strategy:
       matrix:
         include:
@@ -163,143 +167,74 @@ jobs:
             runner: macos-15
             artifact_name: TrashCordInstaller-macos-arm64
             dmg_name: TrashCordInstaller-arm64.dmg
-
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Install Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26"
-
+          go-version: "1.26.2"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/Library/Caches/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-${{ matrix.arch }}-go-v3-${{ hashFiles('**/go.sum') }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-go-v4-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.arch }}-go-
-
       - name: Install dependencies
         run: brew install sdl2 create-dmg
-
       - name: Install Go dependencies
         run: go get -v
-
       - name: Build DMG
         run: |
           make ARCH=${{ matrix.arch }} GUI=1 DMG=1 VERSION=${{ github.ref_name }}
           mv build/TrashCordInstaller.dmg ${{ matrix.dmg_name }}
-
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.dmg_name }}
 
-  build-mac-dmg:
-    runs-on: macos-15
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: "1.26"
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/Library/Caches/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-universal-go-v3-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-universal-go-
-
-      - name: Install dependencies
-        run: brew install sdl2 create-dmg
-
-      - name: Install Go dependencies
-        run: go get -v
-
-      - name: Build universal DMG
-        run: make ARCH=universal GUI=1 DMG=1 VERSION=${{ github.ref_name }}
-
-      - name: Build CLI
-        run: |
-          make ARCH=amd64 GUI=0 VERSION=${{ github.ref_name }}
-          mv build/TrashCordInstallerCli-darwin build/TrashCordInstallerCli-x64
-          make ARCH=arm64 GUI=0 VERSION=${{ github.ref_name }}
-          mv build/TrashCordInstallerCli-darwin build/TrashCordInstallerCli-arm64
-          make ARCH=universal GUI=0 VERSION=${{ github.ref_name }}
-          mv build/TrashCordInstallerCli-darwin build/TrashCordInstallerCli-universal
-          for f in build/TrashCordInstallerCli-*; do
-            lipo -info "$f"
-          done
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: TrashCordInstaller-macos-universal
-          path: |
-            build/TrashCordInstaller.dmg
-            build/TrashCordInstallerCli-x64
-            build/TrashCordInstallerCli-arm64
-            build/TrashCordInstallerCli-universal
-
   build-windows:
     runs-on: windows-latest
-
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Install Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26"
-
+          go-version: "1.26.2"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~\AppData\Local\go-build
             ~\go\pkg\mod
-          key: ${{ runner.os }}-go-v3-${{ hashFiles('**/go.sum') }}
+          key: ${{ runner.os }}-go-v4-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go-
-
       - name: Setup MSYS2
         uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
         with:
           path-type: inherit
-
       - name: Install Windows dependencies
         shell: msys2 {0}
-        run: |
-          pacman -S --noconfirm git mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2
-
+        run: pacman -S --noconfirm git mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2
       - name: Install Go dependencies
         shell: msys2 {0}
         run: |
           go get -v
-          go install github.com/tc-hib/go-winres@d743268d7ea168077ddd443c4240562d4f5e8c3e  # v0.3.3
-
+          go install github.com/tc-hib/go-winres@d743268d7ea168077ddd443c4240562d4f5e8c3e
       - name: Build GUI
         shell: msys2 {0}
         run: |
           go-winres make --product-version "git-tag"
           CGO_ENABLED=1 GOOS=windows GOARCH=amd64 go build -v -tags "static gui" -ldflags "-s -w -H=windowsgui -extldflags=-static -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git rev-parse --short HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{ github.ref_name }}'" -o TrashCordInstaller.exe
-
       - name: Build CLI
         shell: msys2 {0}
         run: |
           CGO_ENABLED=1 GOOS=windows GOARCH=amd64 go build -v -tags "cli" -ldflags "-s -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git rev-parse --short HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{ github.ref_name }}'" -o TrashCordInstallerCli.exe
           cp TrashCordInstallerCli.exe TrashCordInstallerCli-x64.exe
-
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -311,25 +246,21 @@ jobs:
 
   build-windows-arm64:
     runs-on: windows-latest
-
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Install Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26"
-
+          go-version: "1.26.2"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~\AppData\Local\go-build
             ~\go\pkg\mod
-          key: ${{ runner.os }}-arm64-go-v3-${{ hashFiles('**/go.sum') }}
+          key: ${{ runner.os }}-arm64-go-v4-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-arm64-go-
-
       - name: Install llvm-mingw
         shell: pwsh
         run: |
@@ -340,24 +271,29 @@ jobs:
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha256) { throw "llvm-mingw checksum mismatch" }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
           "$env:RUNNER_TEMP\llvm-mingw-$version-ucrt-x86_64\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-
       - name: Install Go dependencies
         shell: bash
         run: |
           go get -v
-          go install github.com/tc-hib/go-winres@d743268d7ea168077ddd443c4240562d4f5e8c3e  # v0.3.3
-
+          go install github.com/tc-hib/go-winres@d743268d7ea168077ddd443c4240562d4f5e8c3e
+      - name: Recreate vendor and apply ARM64 patches
+        shell: bash
+        run: |
+          go mod vendor
+          git apply --ignore-whitespace patches/windows-arm64.patch
+          python .github/scripts/patch-cimgui-char-type.py
+      - name: Build ARM64 GUI libraries
+        shell: bash
+        run: bash .github/scripts/build-windows-arm64-gui.sh
       - name: Build GUI
         shell: bash
         run: |
           "$(go env GOPATH)/bin/go-winres" make --arch arm64 --product-version "git-tag"
           CGO_ENABLED=1 GOOS=windows GOARCH=arm64 CC=aarch64-w64-mingw32-clang CXX=aarch64-w64-mingw32-clang++ go build -v -tags "static gui" -ldflags "-s -w -H=windowsgui -extldflags=-static -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git rev-parse --short HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{ github.ref_name }}'" -o TrashCordInstaller-arm64.exe
-
       - name: Build CLI
         shell: bash
         run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -v -tags "cli" -ldflags "-s -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(git rev-parse --short HEAD)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=${{ github.ref_name }}'" -o TrashCordInstallerCli-arm64.exe
-
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -373,67 +309,43 @@ jobs:
         build-linux,
         build-linux-arm64,
         build-mac,
-        build-mac-dmg,
         build-windows,
         build-windows-arm64,
       ]
-
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: "Download Linux Artifacts"
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: TrashCordInstaller-linux
-          path: linux
-
+        with: { name: TrashCordInstaller-linux, path: linux }
       - name: "Download Linux ARM64 Artifacts"
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: TrashCordInstaller-linux-arm64
-          path: linux
-
+        with: { name: TrashCordInstaller-linux-arm64, path: linux }
       - name: "Download MacOS Artifacts"
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: TrashCordInstaller-macos
-          path: macos
-
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: TrashCordInstaller-macos-arm64
-          path: macos
-
-      - name: "Download MacOS DMG"
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: TrashCordInstaller-macos-universal
-          path: macos
-
+        with: { name: TrashCordInstaller-macos, path: macos }
       - name: "Download Windows Artifacts"
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: TrashCordInstaller-windows
-          path: windows
-
+        with: { name: TrashCordInstaller-windows, path: windows }
       - name: "Download Windows ARM64 Artifacts"
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: TrashCordInstaller-windows-arm64
-          path: windows
-
+        with: { name: TrashCordInstaller-windows-arm64, path: windows }
       - name: Delete existing release
         run: gh release delete "${{ github.ref_name }}" --yes || true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [[ "${{ github.ref_name }}" == *-* ]]; then
+            RELEASE_FLAG="--prerelease"
+          else
+            RELEASE_FLAG="--latest"
+          fi
           gh release create "${{ github.ref_name }}" \
             --title "${{ github.ref_name }}" \
             --notes "This is release ${{ github.ref_name }} of TrashCordInstaller." \
             --generate-notes \
-            linux/* windows/*.exe macos/*.dmg macos/*Cli*
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            $RELEASE_FLAG \
+            linux/* windows/*.exe macos/*.dmg

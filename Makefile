@@ -11,7 +11,6 @@ IDENTITY 	?= -
 
 GUI 		?= 0
 DMG 		?= 0
-WAYLAND 	?= 0
 
 LDFLAGS 	?= -s -w -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerGitHash=$(HASH)' -X 'github.com/TrashCord/TrashCordInstaller/buildinfo.InstallerTag=$(VERSION)'
 TAGS    	?= static
@@ -35,9 +34,6 @@ TAGS 		+= cli
 POSTFIX 	:= Cli
 else
 CGO 		:= 1
-ifeq ($(WAYLAND),1)
-TAGS 		+= wayland
-endif # WAYLAND
 endif # GUI
 
 # macOS specific
@@ -71,6 +67,7 @@ ifeq ($(ARCH),universal)
 	rm build/installer-amd64 build/installer-arm64
 endif # ARCH
 ifeq ($(GUI),1)
+	rm -rf build/TrashCordInstaller.app
 	cp -R macos/TrashCordInstaller.app build/TrashCordInstaller.app
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" build/TrashCordInstaller.app/Contents/Info.plist
 	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(HASH)" build/TrashCordInstaller.app/Contents/Info.plist
@@ -84,6 +81,7 @@ ifeq ($(DMG),1)
 ifeq ($(shell command -v create-dmg 2>/dev/null),)
 	$(error create-dmg is not installed)
 endif
+	rm -f build/TrashCordInstaller.dmg
 	create-dmg \
 		--volname "TrashCordInstaller" \
 		--volicon macos/icon.icns \
@@ -135,7 +133,6 @@ help:
 		'Options:' \
 		'  GUI=1       Build with GUI support' \
 		'  DMG=1       Build DMG for macOS' \
-		'  WAYLAND=1        Build with Wayland support for Linux' \
 		'  PLATFORM=<os>    Target platform (darwin, windows, linux)' \
 		'  ARCH=<arch>      Target architecture (amd64, arm64, 386, universal (macOS only))' \
 		'  CC=<cc> CXX=<c++>  C/C++ compilers, for a GUI build that cross-compiles' \
